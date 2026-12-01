@@ -169,14 +169,48 @@ std::string toHex(Block v, int digits = 16) {
     return s;
 }
 
-int main() {
-    // Тимчасова перевірка: FP має бути оберненою до IP.
-    Block x = 0x0123456789ABCDEFULL;
-    Block y = permute(permute(x, IP, 64, 64), FP, 64, 64);
+// Розклад ключа: C0, D0 з PC1, потім 16 зсувів
+// і вибір 48 бітів через PC2.
+struct KeySchedule {
+    std::array<std::uint32_t, 17> c{}, d{};
+    std::array<Block, 16> k{};
+};
 
-    std::cout
-        << toHex(x) << " -> " << toHex(y)
-        << (x == y ? " OK\n" : " ПОМИЛКА\n");
+std::uint32_t rotl28(std::uint32_t x, int n) {
+    return ((x << n) | (x >> (28 - n))) & 0x0FFFFFFF;
+}
+
+KeySchedule makeSchedule(Block key) {
+    KeySchedule ks;
+
+    Block cd = permute(key, PC1, 56, 64);
+
+    ks.c[0] = static_cast<std::uint32_t>(cd >> 28);
+    ks.d[0] = static_cast<std::uint32_t>(cd & 0x0FFFFFFF);
+
+    for (int i = 1; i <= 16; ++i) {
+        ks.c[i] = rotl28(ks.c[i - 1], SHIFTS[i - 1]);
+        ks.d[i] = rotl28(ks.d[i - 1], SHIFTS[i - 1]);
+
+        Block joined =
+            (static_cast<Block>(ks.c[i]) << 28) | ks.d[i];
+
+        ks.k[i - 1] = permute(joined, PC2, 48, 56);
+    }
+
+    return ks;
+}
+
+int main() {
+    // Тимчасова перевірка розкладу ключа (приклад з
+    // розбору DES: K1 = 1B02EFFC7072).
+    KeySchedule ks = makeSchedule(0x133457799BBCDFF1ULL);
+
+    for (int i = 0; i < 16; ++i) {
+        std::cout
+            << "K" << i + 1 << " = "
+            << toHex(ks.k[i], 12) << '\n';
+    }
 
     return 0;
 }
