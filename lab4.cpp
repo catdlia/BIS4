@@ -545,6 +545,110 @@ Block randomBlock() {
     return (static_cast<Block>(rd()) << 32) | rd();
 }
 
+// Слабкі (перші 4) і напівслабкі (решта 12) ключі DES
+// разом з бітами парності.
+constexpr Block WEAK_KEYS[16] = {
+    0x0101010101010101ULL, 0xFEFEFEFEFEFEFEFEULL,
+    0xE0E0E0E0F1F1F1F1ULL, 0x1F1F1F1F0E0E0E0EULL,
+    0x01FE01FE01FE01FEULL, 0xFE01FE01FE01FE01ULL,
+    0x1FE01FE00EF10EF1ULL, 0xE01FE01FF10EF10EULL,
+    0x01E001E001F101F1ULL, 0xE001E001F101F101ULL,
+    0x1FFE1FFE0EFE0EFEULL, 0xFE1FFE1FFE0EFE0EULL,
+    0x011F011F010E010EULL, 0x1F011F010E010E01ULL,
+    0xE0FEE0FEF1FEF1FEULL, 0xFEE0FEE0FEF1FEF1ULL
+};
+
+// Молодший біт кожного байта ключа не використовується
+// в розкладі, тому при порівнянні його маскуємо.
+constexpr Block NO_PARITY = 0xFEFEFEFEFEFEFEFEULL;
+
+// Номери байтів (з 1), де порушена непарна парність.
+std::vector<int> badParityBytes(Block key) {
+    std::vector<int> bad;
+
+    for (int i = 0; i < 8; ++i) {
+        unsigned b = (key >> (56 - 8 * i)) & 0xFF;
+        int ones = 0;
+
+        for (; b != 0; b >>= 1)
+            ones += b & 1;
+
+        if (ones % 2 == 0)
+            bad.push_back(i + 1);
+    }
+
+    return bad;
+}
+
+// 0 - ключ звичайний, 1 - слабкий, 2 - напівслабкий.
+int weakKind(Block key) {
+    for (int i = 0; i < 16; ++i) {
+        if (((WEAK_KEYS[i] ^ key) & NO_PARITY) == 0)
+            return i < 4 ? 1 : 2;
+    }
+
+    return 0;
+}
+
+// Ключ для enc, dec, mac, verify: 16 hex-символів,
+// правильна парність, не слабкий.
+Block parseKey(const std::string& hex) {
+    Block key = blockFromHex(hex);
+
+    std::vector<int> bad = badParityBytes(key);
+
+    if (!bad.empty()) {
+        std::string list;
+
+        for (std::size_t i = 0; i < bad.size(); ++i)
+            list += (i ? ", " : "") + std::to_string(bad[i]);
+
+        throw std::invalid_argument(
+            "Порушена парність ключа (потрібна непарна "
+            "кількість одиниць у кожному байті). "
+            "Погані байти: " + list + "."
+        );
+    }
+
+    int kind = weakKind(key);
+
+    if (kind != 0)
+        throw std::invalid_argument(
+            kind == 1
+                ? "Слабкий ключ DES, його не можна "
+                  "використовувати."
+                : "Напівслабкий ключ DES, його не можна "
+                  "використовувати."
+        );
+
+    return key;
+}
+
+// Випадковий ключ: 56 випадкових бітів і біт парності
+// в кожному байті.
+Block randomKey() {
+    while (true) {
+        Block raw = randomBlock();
+        Block key = 0;
+
+        for (int i = 0; i < 8; ++i) {
+            unsigned b = (raw >> (8 * i)) & 0xFE;
+            int ones = 0;
+
+            for (unsigned t = b; t != 0; t >>= 1)
+                ones += t & 1;
+
+            if (ones % 2 == 0)
+                b |= 1;
+
+            key |= static_cast<Block>(b) << (8 * i);
+        }
+
+        if (weakKind(key) == 0)
+            return key;
+    }
+}
+
 // Формат: IV (8 байтів) || шифротекст CBC.
 void encryptFile(
     const KeySchedule& ks,
@@ -719,6 +823,7 @@ void usage() {
            "  run.sh dec KEYHEX вхідний вихідний\n"
            "  run.sh mac KEYHEX файл\n"
            "  run.sh verify KEYHEX файл TAGHEX\n"
+           "  run.sh genkey\n"
            "  run.sh test\n";
 }
 
@@ -740,18 +845,24 @@ int main(int argc, char* argv[]) {
             bool decrypt =
                 argc == 5 && std::string(argv[4]) == "dec";
 
-            blockMode(
-                blockFromHex(argv[2]),
-                blockFromHex(argv[3]),
-                decrypt
-            );
+            Block key = blockFromHex(argv[2]);
+
+            // Для режиму block ключ не відхиляємо,
+            // лише попереджаємо.
+            if (!badParityBytes(key).empty())
+                std::cerr << "Увага: порушена парність ключа.\n";
+
+            if (weakKind(key) != 0)
+                std::cerr << "Увага: слабкий ключ DES.\n";
+
+            blockMode(key, blockFromHex(argv[3]), decrypt);
         } else if (mode == "enc" || mode == "dec") {
             if (argc != 5) {
                 usage();
                 return 2;
             }
 
-            KeySchedule ks = makeSchedule(blockFromHex(argv[2]));
+            KeySchedule ks = makeSchedule(parseKey(argv[2]));
 
             if (mode == "enc")
                 encryptFile(ks, argv[3], argv[4]);
@@ -764,7 +875,7 @@ int main(int argc, char* argv[]) {
                 return 2;
             }
 
-            KeySchedule ks = makeSchedule(blockFromHex(argv[2]));
+            KeySchedule ks = makeSchedule(parseKey(argv[2]));
             Bytes data = readFile(argv[3]);
 
             std::cout << toHex(cbcMac(ks, data)) << '\n';
@@ -775,7 +886,7 @@ int main(int argc, char* argv[]) {
                 return 2;
             }
 
-            KeySchedule ks = makeSchedule(blockFromHex(argv[2]));
+            KeySchedule ks = makeSchedule(parseKey(argv[2]));
             Bytes data = readFile(argv[3]);
 
             bool ok = cbcMac(ks, data) == blockFromHex(argv[4]);
@@ -783,6 +894,9 @@ int main(int argc, char* argv[]) {
             std::cout << (ok ? "OK" : "FAIL") << '\n';
 
             return ok ? 0 : 1;
+
+        } else if (mode == "genkey") {
+            std::cout << toHex(randomKey()) << '\n';
 
         } else if (mode == "test") {
             return selfTest() ? 0 : 1;
