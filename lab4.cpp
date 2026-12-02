@@ -7,6 +7,7 @@
 #include <iomanip>
 #include <fstream>
 #include <iterator>
+#include <random>
 
 using Bytes = std::vector<unsigned char>;
 
@@ -536,6 +537,65 @@ Block cbcMac(const KeySchedule& ks, const Bytes& data) {
     return tag;
 }
 
+// Випадковий блок (для IV). Беремо std::random_device,
+// а не mt19937: IV має бути непередбачуваним.
+Block randomBlock() {
+    std::random_device rd;
+
+    return (static_cast<Block>(rd()) << 32) | rd();
+}
+
+// Формат: IV (8 байтів) || шифротекст CBC.
+void encryptFile(
+    const KeySchedule& ks,
+    const std::string& inName,
+    const std::string& outName
+) {
+    Bytes data = readFile(inName);
+    Block iv = randomBlock();
+
+    Bytes body = cbcEncrypt(ks, iv, padPkcs7(data));
+
+    Bytes out(8);
+    storeBlock(iv, out.data());
+    out.insert(out.end(), body.begin(), body.end());
+
+    writeFile(outName, out);
+
+    std::cout
+        << "Зашифровано: " << data.size() << " байт -> "
+        << out.size() << " байт (IV + шифротекст)\n";
+}
+
+// Якщо файл захищений за схемою Encrypt-then-MAC,
+// спершу треба перевірити MAC (режим verify) і лише
+// потім викликати розшифрування.
+void decryptFile(
+    const KeySchedule& ks,
+    const std::string& inName,
+    const std::string& outName
+) {
+    Bytes data = readFile(inName);
+
+    if (data.size() < 16 || data.size() % 8 != 0)
+        throw std::runtime_error(
+            "Файл не схожий на зашифрований: "
+            "потрібні IV і щонайменше один блок, "
+            "довжина кратна 8."
+        );
+
+    Block iv = loadBlock(data.data());
+    Bytes body(data.begin() + 8, data.end());
+
+    Bytes plain = unpadPkcs7(cbcDecrypt(ks, iv, body));
+
+    writeFile(outName, plain);
+
+    std::cout
+        << "Розшифровано: " << data.size() << " байт -> "
+        << plain.size() << " байт\n";
+}
+
 // Покрокове виведення ланцюжка CBC для перших блоків.
 void printCbcChain(
     const KeySchedule& ks,
@@ -655,6 +715,8 @@ void usage() {
     std::cerr
         << "Використання:\n"
            "  run.sh block KEYHEX DATAHEX [dec]\n"
+           "  run.sh enc KEYHEX вхідний вихідний\n"
+           "  run.sh dec KEYHEX вхідний вихідний\n"
            "  run.sh mac KEYHEX файл\n"
            "  run.sh verify KEYHEX файл TAGHEX\n"
            "  run.sh test\n";
@@ -683,6 +745,19 @@ int main(int argc, char* argv[]) {
                 blockFromHex(argv[3]),
                 decrypt
             );
+        } else if (mode == "enc" || mode == "dec") {
+            if (argc != 5) {
+                usage();
+                return 2;
+            }
+
+            KeySchedule ks = makeSchedule(blockFromHex(argv[2]));
+
+            if (mode == "enc")
+                encryptFile(ks, argv[3], argv[4]);
+            else
+                decryptFile(ks, argv[3], argv[4]);
+
         } else if (mode == "mac") {
             if (argc != 4) {
                 usage();
