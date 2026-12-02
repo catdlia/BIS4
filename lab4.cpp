@@ -399,10 +399,201 @@ void blockMode(
         << "\nРезультат: " << toHex(out) << '\n';
 }
 
+// Доповнення PKCS#7: додаємо n байтів зі значенням n,
+// n = 1..8. Якщо довжина кратна 8, додається цілий блок.
+Bytes padPkcs7(Bytes data) {
+    std::size_t n = 8 - data.size() % 8;
+
+    data.insert(data.end(), n, static_cast<unsigned char>(n));
+
+    return data;
+}
+
+Bytes unpadPkcs7(Bytes data) {
+    if (data.empty() || data.size() % 8 != 0)
+        throw std::runtime_error(
+            "Довжина даних не кратна 8 байтам."
+        );
+
+    unsigned char n = data.back();
+
+    if (n < 1 || n > 8)
+        throw std::runtime_error(
+            "Неправильне доповнення: хибний ключ "
+            "або пошкоджений файл."
+        );
+
+    for (std::size_t i = data.size() - n; i < data.size(); ++i) {
+        if (data[i] != n)
+            throw std::runtime_error(
+                "Неправильне доповнення: хибний ключ "
+                "або пошкоджений файл."
+            );
+    }
+
+    data.resize(data.size() - n);
+
+    return data;
+}
+
+// CBC: C_i = E(P_i xor C_{i-1}), C_0 = IV.
+// Довжина даних має бути кратною 8 (доповнення робить
+// той, хто викликає).
+Bytes cbcEncrypt(
+    const KeySchedule& ks,
+    Block iv,
+    const Bytes& data
+) {
+    if (data.size() % 8 != 0)
+        throw std::invalid_argument(
+            "CBC: довжина не кратна 8."
+        );
+
+    Bytes out(data.size());
+    Block prev = iv;
+
+    for (std::size_t pos = 0; pos < data.size(); pos += 8) {
+        Block p = loadBlock(&data[pos]);
+
+        prev = desBlock(ks, p ^ prev, false);
+        storeBlock(prev, &out[pos]);
+    }
+
+    return out;
+}
+
+// P_i = D(C_i) xor C_{i-1}.
+Bytes cbcDecrypt(
+    const KeySchedule& ks,
+    Block iv,
+    const Bytes& data
+) {
+    if (data.size() % 8 != 0)
+        throw std::invalid_argument(
+            "CBC: довжина не кратна 8."
+        );
+
+    Bytes out(data.size());
+    Block prev = iv;
+
+    for (std::size_t pos = 0; pos < data.size(); pos += 8) {
+        Block c = loadBlock(&data[pos]);
+
+        storeBlock(desBlock(ks, c, true) ^ prev, &out[pos]);
+        prev = c;
+    }
+
+    return out;
+}
+
+Bytes toBytes(const std::string& s) {
+    return Bytes(s.begin(), s.end());
+}
+
+// Покрокове виведення ланцюжка CBC для перших блоків.
+void printCbcChain(
+    const KeySchedule& ks,
+    Block iv,
+    const Bytes& data,
+    std::size_t blocks
+) {
+    Block prev = iv;
+
+    std::cout << "C0 (IV) = " << toHex(iv) << '\n';
+
+    for (std::size_t i = 0; i < blocks; ++i) {
+        Block p = loadBlock(&data[i * 8]);
+        Block x = p ^ prev;
+
+        prev = desBlock(ks, x, false);
+
+        std::cout
+            << "блок " << i + 1
+            << ": P = " << toHex(p)
+            << ", P xor C" << i << " = " << toHex(x)
+            << ", C = " << toHex(prev) << '\n';
+    }
+}
+
+bool check(
+    const std::string& name,
+    const std::string& got,
+    const std::string& expected
+) {
+    bool ok = got == expected;
+
+    std::cout
+        << name << "\n  отримано:  " << got
+        << "\n  очікувано: " << expected
+        << "\n  " << (ok ? "OK" : "ПОМИЛКА") << '\n';
+
+    return ok;
+}
+
+// Тестові вектори з завдання.
+bool selfTest() {
+    bool ok = true;
+
+    const Block key = 0x0123456789ABCDEFULL;
+    const Bytes text = toBytes("Now is the time for all ");
+
+    KeySchedule ks1 = makeSchedule(0x133457799BBCDFF1ULL);
+    KeySchedule ks = makeSchedule(key);
+
+    ok &= check(
+        "1. Один блок DES (ключ 133457799BBCDFF1)",
+        toHex(desBlock(ks1, 0x0123456789ABCDEFULL, false)),
+        "85E813540F0AB405"
+    );
+
+    ok &= check(
+        "2. Один блок DES, \"Now is t\"",
+        toHex(desBlock(ks, loadBlock(text.data()), false)),
+        "3FA40E8A984D4815"
+    );
+
+    // 3. Ланцюжок CBC. Блок доповнення в перевірці
+    // не бере участі, бо в завданні його немає.
+    const Block iv = 0x1234567890ABCDEFULL;
+
+    Bytes enc = cbcEncrypt(ks, iv, padPkcs7(text));
+
+    std::cout << "\nЛанцюжок CBC (IV 1234567890ABCDEF)\n";
+    printCbcChain(ks, iv, padPkcs7(text), 3);
+    std::cout << '\n';
+
+    std::string got;
+
+    for (int i = 0; i < 3; ++i)
+        got += toHex(loadBlock(&enc[i * 8])) + (i < 2 ? " " : "");
+
+    ok &= check(
+        "3. CBC, перші 24 байти",
+        got,
+        "E5C7CDDE872BF27C 43E934008C389C0F "
+        "683788499A7C05F6"
+    );
+
+    std::cout
+        << "  блок доповнення: "
+        << toHex(loadBlock(&enc[24])) << '\n';
+
+    Bytes back = unpadPkcs7(cbcDecrypt(ks, iv, enc));
+
+    ok &= check(
+        "   розшифрування CBC повертає текст",
+        std::string(back.begin(), back.end()),
+        "Now is the time for all "
+    );
+
+    return ok;
+}
+
 void usage() {
     std::cerr
         << "Використання:\n"
-           "  run.sh block KEYHEX DATAHEX [dec]\n";
+           "  run.sh block KEYHEX DATAHEX [dec]\n"
+           "  run.sh test\n";
 }
 
 int main(int argc, char* argv[]) {
@@ -428,6 +619,9 @@ int main(int argc, char* argv[]) {
                 blockFromHex(argv[3]),
                 decrypt
             );
+        } else if (mode == "test") {
+            return selfTest() ? 0 : 1;
+
         } else {
             usage();
             return 2;
