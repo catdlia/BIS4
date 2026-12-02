@@ -201,16 +201,68 @@ KeySchedule makeSchedule(Block key) {
     return ks;
 }
 
-int main() {
-    // Тимчасова перевірка розкладу ключа (приклад з
-    // розбору DES: K1 = 1B02EFFC7072).
-    KeySchedule ks = makeSchedule(0x133457799BBCDFF1ULL);
+// Функція Фейстеля: E, XOR з раундовим ключем,
+// вісім S-блоків, перестановка P.
+std::uint32_t feistel(std::uint32_t r, Block k) {
+    Block x = permute(r, E, 48, 32) ^ k;
+    std::uint32_t out = 0;
+
+    for (int i = 0; i < 8; ++i) {
+        int six = static_cast<int>((x >> (42 - 6 * i)) & 0x3F);
+        int row = ((six >> 4) & 2) | (six & 1);
+        int col = (six >> 1) & 0xF;
+
+        out = (out << 4) | SBOX[i][row * 16 + col];
+    }
+
+    return static_cast<std::uint32_t>(
+        permute(out, P, 32, 32)
+    );
+}
+
+// Один блок DES. Для розшифрування ті самі раунди
+// з ключами в зворотному порядку.
+Block desBlock(
+    const KeySchedule& ks,
+    Block in,
+    bool decrypt
+) {
+    Block t = permute(in, IP, 64, 64);
+
+    std::uint32_t l = static_cast<std::uint32_t>(t >> 32);
+    std::uint32_t r = static_cast<std::uint32_t>(t);
 
     for (int i = 0; i < 16; ++i) {
-        std::cout
-            << "K" << i + 1 << " = "
-            << toHex(ks.k[i], 12) << '\n';
+        Block k = decrypt ? ks.k[15 - i] : ks.k[i];
+
+        std::uint32_t next = l ^ feistel(r, k);
+
+        l = r;
+        r = next;
     }
+
+    // Після 16-го раунду L і R міняються місцями.
+    Block pre = (static_cast<Block>(r) << 32) | l;
+
+    return permute(pre, FP, 64, 64);
+}
+
+int main() {
+    // Тимчасова перевірка першого вектора.
+    KeySchedule ks = makeSchedule(0x133457799BBCDFF1ULL);
+
+    Block c = desBlock(ks, 0x0123456789ABCDEFULL, false);
+    Block p = desBlock(ks, c, true);
+
+    std::cout
+        << toHex(c) << ' ' << toHex(p) << '\n';
+
+    // Другий вектор: "Now is t".
+    KeySchedule ks2 = makeSchedule(0x0123456789ABCDEFULL);
+
+    std::cout
+        << toHex(desBlock(ks2, 0x4E6F772069732074ULL, false))
+        << '\n';
 
     return 0;
 }
