@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <stdexcept>
+#include <iomanip>
 
 using Bytes = std::vector<unsigned char>;
 
@@ -220,17 +221,29 @@ std::uint32_t feistel(std::uint32_t r, Block k) {
     );
 }
 
+// Проміжні значення для виведення: L і R після IP
+// (індекс 0) і після кожного з 16 раундів.
+struct RoundTrace {
+    std::array<std::uint32_t, 17> l{}, r{};
+};
+
 // Один блок DES. Для розшифрування ті самі раунди
 // з ключами в зворотному порядку.
 Block desBlock(
     const KeySchedule& ks,
     Block in,
-    bool decrypt
+    bool decrypt,
+    RoundTrace* trace = nullptr
 ) {
     Block t = permute(in, IP, 64, 64);
 
     std::uint32_t l = static_cast<std::uint32_t>(t >> 32);
     std::uint32_t r = static_cast<std::uint32_t>(t);
+
+    if (trace) {
+        trace->l[0] = l;
+        trace->r[0] = r;
+    }
 
     for (int i = 0; i < 16; ++i) {
         Block k = decrypt ? ks.k[15 - i] : ks.k[i];
@@ -239,6 +252,11 @@ Block desBlock(
 
         l = r;
         r = next;
+
+        if (trace) {
+            trace->l[i + 1] = l;
+            trace->r[i + 1] = r;
+        }
     }
 
     // Після 16-го раунду L і R міняються місцями.
@@ -247,22 +265,178 @@ Block desBlock(
     return permute(pre, FP, 64, 64);
 }
 
-int main() {
-    // Тимчасова перевірка першого вектора.
-    KeySchedule ks = makeSchedule(0x133457799BBCDFF1ULL);
+// Шістнадцяткові рядки <-> байти.
+Bytes parseHex(const std::string& s) {
+    if (s.size() % 2 != 0)
+        throw std::invalid_argument(
+            "Непарна кількість шістнадцяткових символів."
+        );
 
-    Block c = desBlock(ks, 0x0123456789ABCDEFULL, false);
-    Block p = desBlock(ks, c, true);
+    Bytes out;
+
+    for (std::size_t i = 0; i < s.size(); i += 2) {
+        int v = 0;
+
+        for (std::size_t j = i; j < i + 2; ++j) {
+            char ch = s[j];
+            v <<= 4;
+
+            if (ch >= '0' && ch <= '9')
+                v |= ch - '0';
+            else if (ch >= 'a' && ch <= 'f')
+                v |= ch - 'a' + 10;
+            else if (ch >= 'A' && ch <= 'F')
+                v |= ch - 'A' + 10;
+            else
+                throw std::invalid_argument(
+                    "У шістнадцятковому рядку є зайві "
+                    "символи."
+                );
+        }
+
+        out.push_back(static_cast<unsigned char>(v));
+    }
+
+    return out;
+}
+
+// Вісім байтів (старший перший) -> Block.
+Block loadBlock(const unsigned char* p) {
+    Block v = 0;
+
+    for (int i = 0; i < 8; ++i)
+        v = (v << 8) | p[i];
+
+    return v;
+}
+
+void storeBlock(Block v, unsigned char* p) {
+    for (int i = 7; i >= 0; --i) {
+        p[i] = static_cast<unsigned char>(v & 0xFF);
+        v >>= 8;
+    }
+}
+
+// Рівно 16 шістнадцяткових символів -> Block.
+Block blockFromHex(const std::string& s) {
+    if (s.size() != 16)
+        throw std::invalid_argument(
+            "Потрібно рівно 16 шістнадцяткових символів."
+        );
+
+    Bytes b = parseHex(s);
+
+    return loadBlock(b.data());
+}
+
+// Підпис виду "K1 " / "K16" для вирівнювання стовпців.
+std::string label(const char* name, int i) {
+    std::string s = name + std::to_string(i);
+
+    while (s.size() < 3)
+        s += ' ';
+
+    return s;
+}
+
+void printBin(Block v, int bits, int group) {
+    for (int i = bits - 1; i >= 0; --i) {
+        std::cout << ((v >> i) & 1);
+
+        if (i % group == 0 && i != 0)
+            std::cout << ' ';
+    }
+}
+
+// Режим block: один блок без IV і доповнення.
+// Друкує розклад ключа та L, R після кожного раунду.
+void blockMode(
+    Block key,
+    Block data,
+    bool decrypt
+) {
+    KeySchedule ks = makeSchedule(key);
+    RoundTrace tr;
+
+    Block out = desBlock(ks, data, decrypt, &tr);
 
     std::cout
-        << toHex(c) << ' ' << toHex(p) << '\n';
+        << "Ключ:  " << toHex(key)
+        << "\nВхід:  " << toHex(data)
+        << (decrypt ? " (розшифрування)" : " (шифрування)")
+        << "\n\nРозклад ключа\n"
+        << "C0 = " << toHex(ks.c[0], 7)
+        << ", D0 = " << toHex(ks.d[0], 7) << '\n';
 
-    // Другий вектор: "Now is t".
-    KeySchedule ks2 = makeSchedule(0x0123456789ABCDEFULL);
+    for (int i = 1; i <= 16; ++i) {
+        std::cout
+            << label("K", i) << " = "
+            << toHex(ks.k[i - 1], 12)
+            << "  " << label("C", i) << " = "
+            << toHex(ks.c[i], 7)
+            << "  " << label("D", i) << " = "
+            << toHex(ks.d[i], 7)
+            << "  ";
+
+        printBin(ks.k[i - 1], 48, 6);
+        std::cout << '\n';
+    }
 
     std::cout
-        << toHex(desBlock(ks2, 0x4E6F772069732074ULL, false))
-        << '\n';
+        << "\nРаунди (для розшифрування ключі беруться "
+           "у зворотному порядку)\n"
+        << "після IP: L0 = " << toHex(tr.l[0], 8)
+        << ", R0 = " << toHex(tr.r[0], 8) << '\n';
+
+    for (int i = 1; i <= 16; ++i) {
+        std::cout
+            << "раунд " << std::setw(2) << i
+            << ": L = " << toHex(tr.l[i], 8)
+            << ", R = " << toHex(tr.r[i], 8) << '\n';
+    }
+
+    std::cout
+        << "\nРезультат: " << toHex(out) << '\n';
+}
+
+void usage() {
+    std::cerr
+        << "Використання:\n"
+           "  run.sh block KEYHEX DATAHEX [dec]\n";
+}
+
+int main(int argc, char* argv[]) {
+    try {
+        if (argc < 2) {
+            usage();
+            return 2;
+        }
+
+        std::string mode = argv[1];
+
+        if (mode == "block") {
+            if (argc != 4 && argc != 5) {
+                usage();
+                return 2;
+            }
+
+            bool decrypt =
+                argc == 5 && std::string(argv[4]) == "dec";
+
+            blockMode(
+                blockFromHex(argv[2]),
+                blockFromHex(argv[3]),
+                decrypt
+            );
+        } else {
+            usage();
+            return 2;
+        }
+
+    } catch (const std::exception& e) {
+        std::cerr << "Помилка: " << e.what() << '\n';
+        return 2;
+    }
 
     return 0;
 }
