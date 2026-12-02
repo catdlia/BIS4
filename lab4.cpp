@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <stdexcept>
 #include <iomanip>
+#include <fstream>
+#include <iterator>
 
 using Bytes = std::vector<unsigned char>;
 
@@ -490,6 +492,50 @@ Bytes toBytes(const std::string& s) {
     return Bytes(s.begin(), s.end());
 }
 
+Bytes readFile(const std::string& name) {
+    std::ifstream in(name, std::ios::binary);
+
+    if (!in)
+        throw std::runtime_error(
+            "Не вдалося відкрити файл " + name
+        );
+
+    return Bytes(
+        std::istreambuf_iterator<char>(in),
+        std::istreambuf_iterator<char>()
+    );
+}
+
+void writeFile(
+    const std::string& name,
+    const Bytes& data
+) {
+    std::ofstream out(name, std::ios::binary);
+
+    if (!out)
+        throw std::runtime_error(
+            "Не вдалося створити файл " + name
+        );
+
+    for (unsigned char b : data)
+        out.put(static_cast<char>(b));
+}
+
+// CBC-MAC: нульовий IV, доповнення PKCS#7,
+// тегом є останній блок шифротексту.
+Block cbcMac(const KeySchedule& ks, const Bytes& data) {
+    Bytes padded = padPkcs7(data);
+    Block tag = 0;
+
+    for (std::size_t pos = 0; pos < padded.size(); pos += 8) {
+        Block p = loadBlock(&padded[pos]);
+
+        tag = desBlock(ks, p ^ tag, false);
+    }
+
+    return tag;
+}
+
 // Покрокове виведення ланцюжка CBC для перших блоків.
 void printCbcChain(
     const KeySchedule& ks,
@@ -586,6 +632,22 @@ bool selfTest() {
         "Now is the time for all "
     );
 
+    ok &= check(
+        "4. MAC",
+        toHex(cbcMac(ks, text)),
+        "11B27D834A55577B"
+    );
+
+    ok &= check(
+        "5. MAC порожнього файлу",
+        toHex(cbcMac(ks, Bytes())),
+        "086F9A1D74C94D4E"
+    );
+
+    std::cout
+        << "\nУсі тести: "
+        << (ok ? "OK" : "є помилки") << '\n';
+
     return ok;
 }
 
@@ -593,6 +655,8 @@ void usage() {
     std::cerr
         << "Використання:\n"
            "  run.sh block KEYHEX DATAHEX [dec]\n"
+           "  run.sh mac KEYHEX файл\n"
+           "  run.sh verify KEYHEX файл TAGHEX\n"
            "  run.sh test\n";
 }
 
@@ -619,6 +683,32 @@ int main(int argc, char* argv[]) {
                 blockFromHex(argv[3]),
                 decrypt
             );
+        } else if (mode == "mac") {
+            if (argc != 4) {
+                usage();
+                return 2;
+            }
+
+            KeySchedule ks = makeSchedule(blockFromHex(argv[2]));
+            Bytes data = readFile(argv[3]);
+
+            std::cout << toHex(cbcMac(ks, data)) << '\n';
+
+        } else if (mode == "verify") {
+            if (argc != 5) {
+                usage();
+                return 2;
+            }
+
+            KeySchedule ks = makeSchedule(blockFromHex(argv[2]));
+            Bytes data = readFile(argv[3]);
+
+            bool ok = cbcMac(ks, data) == blockFromHex(argv[4]);
+
+            std::cout << (ok ? "OK" : "FAIL") << '\n';
+
+            return ok ? 0 : 1;
+
         } else if (mode == "test") {
             return selfTest() ? 0 : 1;
 
