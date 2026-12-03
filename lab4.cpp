@@ -1,6 +1,7 @@
 #include <iostream>
 #include <vector>
 #include <string>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <stdexcept>
@@ -1058,12 +1059,12 @@ void avalancheMode(int trials, const std::string& csvName) {
         << " випадкових пар (ключ, відкритий текст)\n"
            "Для біномного розподілу 64 біти з p = 1/2 "
            "очікуємо середнє 32 і σ = 4.\n\n"
-           "Зміна одного біту відкритого тексту\n";
+           "Зміна одного біта відкритого тексту\n";
 
     printStats(hp);
     printHistogram(hp);
 
-    std::cout << "\nЗміна одного біту ключа (56 бітів)\n";
+    std::cout << "\nЗміна одного біта ключа (56 бітів)\n";
 
     printStats(hk);
     printHistogram(hk);
