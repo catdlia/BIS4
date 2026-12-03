@@ -1086,6 +1086,106 @@ void avalancheMode(int trials, const std::string& csvName) {
     }
 }
 
+// Блок для показу: символи, що не друкуються, -> '.'.
+std::string asciiBlock(Block v) {
+    std::string s;
+
+    for (int i = 7; i >= 0; --i) {
+        int ch = static_cast<int>((v >> (8 * i)) & 0xFF);
+
+        s += (ch >= 32 && ch < 127) ? static_cast<char>(ch) : '.';
+    }
+
+    return s;
+}
+
+// Порівнює відкритий текст з тим, що вийшло після
+// розшифрування пошкодженого шифротексту.
+void printDamage(
+    const Bytes& orig,
+    const Bytes& got,
+    bool showDiff = true
+) {
+    for (std::size_t i = 0; i < orig.size(); i += 8) {
+        Block a = loadBlock(&orig[i]);
+        Block b = loadBlock(&got[i]);
+
+        std::cout
+            << "  блок " << i / 8 + 1
+            << ": " << toHex(b) << "  |" << asciiBlock(b)
+            << '|';
+
+        if (showDiff) {
+            std::cout
+                << "  змінено бітів: " << std::setw(2)
+                << popcount64(a ^ b);
+
+            if (a != b)
+                std::cout << "  (xor = " << toHex(a ^ b) << ')';
+        }
+
+        std::cout << '\n';
+    }
+}
+
+// Поширення помилки в CBC: інвертуємо один біт шифротексту
+// (і окремо IV) та дивимось, які блоки зіпсовано.
+void cbcErrorMode() {
+    KeySchedule ks = makeSchedule(0x0123456789ABCDEFULL);
+    const Block iv = 0x1234567890ABCDEFULL;
+
+    Bytes text = toBytes(
+        "Lab 4: DES in CBC mode, error propagation."
+    );
+
+    Bytes padded = padPkcs7(text);
+    Bytes enc = cbcEncrypt(ks, iv, padded);
+
+    std::cout << "Відкритий текст (з доповненням):\n";
+    printDamage(padded, padded, false);
+
+    // 1. Один біт у шифротексті: блок 3 (байт 2, маска 0x10).
+    Bytes bad = enc;
+    bad[2 * 8 + 2] ^= 0x10;
+
+    std::cout
+        << "\n1. Інвертовано біт у блоці шифротексту C3 "
+           "(байт 3, маска 10).\n"
+           "   P3 повністю зіпсовано, у P4 змінився рівно "
+           "той самий біт, решта цілі:\n";
+
+    Bytes dec = cbcDecrypt(ks, iv, bad);
+    printDamage(padded, dec);
+
+    // 2. Біт в IV: змінюється лише перший блок, і саме той біт.
+    std::cout
+        << "\n2. Інвертовано біт у IV (байт 1, маска 01).\n"
+           "   Змінюється тільки P1, причому керовано:\n";
+
+    dec = cbcDecrypt(ks, iv ^ (1ULL << 56), enc);
+    printDamage(padded, dec);
+
+    // 3. Останній блок: зіпсовано і доповнення.
+    bad = enc;
+    bad.back() ^= 0x01;
+
+    std::cout
+        << "\n3. Інвертовано біт в останньому блоці "
+           "шифротексту:\n";
+
+    dec = cbcDecrypt(ks, iv, bad);
+    printDamage(padded, dec);
+
+    try {
+        unpadPkcs7(dec);
+        std::cout
+            << "   Доповнення випадково виявилося "
+               "коректним.\n";
+    } catch (const std::exception& e) {
+        std::cout << "   Зняття доповнення: " << e.what() << '\n';
+    }
+}
+
 void usage() {
     std::cerr
         << "Використання:\n"
@@ -1096,6 +1196,7 @@ void usage() {
            "  run.sh verify KEYHEX файл TAGHEX\n"
            "  run.sh genkey\n"
            "  run.sh avalanche [N] [файл.csv]\n"
+           "  run.sh cbcerr\n"
            "  run.sh test\n"
            "  run.sh              (інтерактивний режим)\n";
 }
@@ -1184,6 +1285,9 @@ int main(int argc, char* argv[]) {
             }
 
             avalancheMode(trials, csv);
+
+        } else if (mode == "cbcerr") {
+            cbcErrorMode();
 
         } else if (mode == "test") {
             return selfTest() ? 0 : 1;
