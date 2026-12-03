@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <random>
+#include <unordered_set>
 #include <unistd.h>
 #include <termios.h>
 
@@ -1186,6 +1187,85 @@ void cbcErrorMode() {
     }
 }
 
+// Скільки різних 8-байтових блоків у data[from, from + len).
+std::size_t distinctBlocks(
+    const Bytes& data,
+    std::size_t from,
+    std::size_t len
+) {
+    std::unordered_set<Block> seen;
+
+    for (std::size_t pos = from; pos + 8 <= from + len; pos += 8)
+        seen.insert(loadBlock(&data[pos]));
+
+    return seen.size();
+}
+
+// ECB проти CBC на зображенні BMP. Заголовок (до
+// зміщення bfOffBits) не шифруємо, тому файли
+// відкриваються як зображення. Доповнення немає:
+// неповний хвіст пікселів залишається як є.
+void ecbMode(
+    const std::string& inName,
+    const std::string& ecbName,
+    const std::string& cbcName
+) {
+    Bytes img = readFile(inName);
+
+    if (img.size() < 54 || img[0] != 'B' || img[1] != 'M')
+        throw std::runtime_error("Це не файл BMP.");
+
+    // bfOffBits: байти 10..13, молодший перший.
+    std::size_t offset =
+        static_cast<std::size_t>(img[10])
+        | static_cast<std::size_t>(img[11]) << 8
+        | static_cast<std::size_t>(img[12]) << 16
+        | static_cast<std::size_t>(img[13]) << 24;
+
+    if (offset >= img.size())
+        throw std::runtime_error("Хибний заголовок BMP.");
+
+    KeySchedule ks = makeSchedule(0x133457799BBCDFF1ULL);
+    const Block iv = 0x1234567890ABCDEFULL;
+
+    std::size_t len = (img.size() - offset) / 8 * 8;
+
+    Bytes pixels(img.begin() + offset, img.begin() + offset + len);
+
+    // ECB: кожен блок окремо, без зчеплення.
+    Bytes ecb = img;
+
+    for (std::size_t pos = 0; pos < len; pos += 8) {
+        Block c = desBlock(ks, loadBlock(&pixels[pos]), false);
+
+        storeBlock(c, &ecb[offset + pos]);
+    }
+
+    // CBC: блоки зчеплені.
+    Bytes body = cbcEncrypt(ks, iv, pixels);
+    Bytes cbc = img;
+
+    std::copy(body.begin(), body.end(), cbc.begin() + offset);
+
+    writeFile(ecbName, ecb);
+    writeFile(cbcName, cbc);
+
+    std::size_t total = len / 8;
+
+    std::cout
+        << "Заголовок BMP: " << offset
+        << " байт (не шифрується), пікселі: " << len
+        << " байт = " << total << " блоків\n"
+        << "Різних блоків у відкритому тексті: "
+        << distinctBlocks(img, offset, len)
+        << "\nРізних блоків після ECB:          "
+        << distinctBlocks(ecb, offset, len)
+        << "\nРізних блоків після CBC:          "
+        << distinctBlocks(cbc, offset, len)
+        << "\nЗаписано: " << ecbName << ", " << cbcName
+        << '\n';
+}
+
 void usage() {
     std::cerr
         << "Використання:\n"
@@ -1197,6 +1277,7 @@ void usage() {
            "  run.sh genkey\n"
            "  run.sh avalanche [N] [файл.csv]\n"
            "  run.sh cbcerr\n"
+           "  run.sh ecb файл.bmp вихід_ecb.bmp вихід_cbc.bmp\n"
            "  run.sh test\n"
            "  run.sh              (інтерактивний режим)\n";
 }
@@ -1285,6 +1366,14 @@ int main(int argc, char* argv[]) {
             }
 
             avalancheMode(trials, csv);
+
+        } else if (mode == "ecb") {
+            if (argc != 5) {
+                usage();
+                return 2;
+            }
+
+            ecbMode(argv[2], argv[3], argv[4]);
 
         } else if (mode == "cbcerr") {
             cbcErrorMode();
