@@ -8,8 +8,8 @@
 #   sh run.sh verify KEYHEX вхідний_файл TAGHEX
 #   sh run.sh                       (інтерактивний режим)
 #
-# Допоміжні режими: genkey, test, block, avalanche, cbcerr,
-# ecb, keyprops, brute, forge (див. README.md).
+# Допоміжні режими: genkey, test, block, cbc, avalanche,
+# cbcerr, ecb, keyprops, brute, forge (див. README.md).
 
 dir=$(cd "$(dirname "$0")" && pwd)
 src="$dir/lab4.cpp"

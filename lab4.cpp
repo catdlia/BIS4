@@ -1618,10 +1618,40 @@ void forgeMode() {
            "показано лише тут.\n";
 }
 
+// Режим cbc: шифрування CBC із заданим IV (IV у вихідний
+// файл не пишеться). Потрібен для звірки з готовими
+// векторами, де IV відомий.
+void cbcMode(
+    Block key,
+    Block iv,
+    const std::string& inName
+) {
+    KeySchedule ks = makeSchedule(key);
+
+    Bytes data = readFile(inName);
+    Bytes padded = padPkcs7(data);
+    Bytes enc = cbcEncrypt(ks, iv, padded);
+
+    std::cout
+        << "Ключ: " << toHex(key) << ", IV: " << toHex(iv)
+        << "\nВхід: " << data.size() << " байт, з доповненням "
+        << padded.size() << " байт\n";
+
+    printCbcChain(ks, iv, padded, padded.size() / 8);
+
+    std::cout << "Шифротекст:";
+
+    for (std::size_t i = 0; i < enc.size(); i += 8)
+        std::cout << ' ' << toHex(loadBlock(&enc[i]));
+
+    std::cout << '\n';
+}
+
 void usage() {
     std::cerr
         << "Використання:\n"
            "  run.sh block KEYHEX DATAHEX [dec]\n"
+           "  run.sh cbc KEYHEX IVHEX файл\n"
            "  run.sh enc KEYHEX вхідний вихідний\n"
            "  run.sh dec KEYHEX вхідний вихідний\n"
            "  run.sh mac KEYHEX файл\n"
@@ -1681,6 +1711,22 @@ int main(int argc, char* argv[]) {
                 encryptFile(ks, argv[3], argv[4]);
             else
                 decryptFile(ks, argv[3], argv[4]);
+
+        } else if (mode == "cbc") {
+            if (argc != 5) {
+                usage();
+                return 2;
+            }
+
+            Block key = blockFromHex(argv[2]);
+
+            if (!badParityBytes(key).empty())
+                std::cerr << "Увага: порушена парність ключа.\n";
+
+            if (weakKind(key) != 0)
+                std::cerr << "Увага: слабкий ключ DES.\n";
+
+            cbcMode(key, blockFromHex(argv[3]), argv[4]);
 
         } else if (mode == "mac") {
             if (argc != 4) {
