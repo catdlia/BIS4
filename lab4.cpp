@@ -1266,6 +1266,102 @@ void ecbMode(
         << '\n';
 }
 
+// Властивості ключа DES (на ядрі, без перевірок з parseKey).
+void keyPropsMode() {
+    const Block P = 0x0123456789ABCDEFULL;
+    const Block K = 0x133457799BBCDFF1ULL;
+
+    KeySchedule ks = makeSchedule(K);
+
+    std::cout << "1. Ключі, що відрізняються бітами парності\n";
+
+    // Інвертуємо молодший біт кожного байта.
+    Block k2 = K ^ 0x0101010101010101ULL;
+
+    std::cout
+        << "   K  = " << toHex(K)
+        << "  E(K, P)  = " << toHex(desBlock(ks, P, false))
+        << "\n   K' = " << toHex(k2)
+        << "  E(K', P) = "
+        << toHex(desBlock(makeSchedule(k2), P, false))
+        << "\n   Біти парності не беруть участі в розкладі "
+           "ключа (PC1 їх відкидає), результат однаковий. "
+           "Програма в режимах enc/dec/mac/verify такий "
+           "ключ відхиляє.\n";
+
+    std::cout << "\n2. Слабкі ключі: E(K, E(K, P)) = P\n";
+
+    for (int i = 0; i < 4; ++i) {
+        KeySchedule w = makeSchedule(WEAK_KEYS[i]);
+        Block c = desBlock(w, P, false);
+        Block c2 = desBlock(w, c, false);
+
+        std::cout
+            << "   K = " << toHex(WEAK_KEYS[i])
+            << "  E(P) = " << toHex(c)
+            << "  E(E(P)) = " << toHex(c2)
+            << (c2 == P ? "  = P\n" : "  != P\n");
+    }
+
+    Block twice =
+        desBlock(ks, desBlock(ks, P, false), false);
+
+    std::cout
+        << "   Звичайний ключ " << toHex(K)
+        << ": E(E(P)) = " << toHex(twice)
+        << (twice == P ? "  = P\n" : "  != P\n");
+
+    std::cout
+        << "\n   Напівслабкі ключі (пари): "
+           "E(K2, E(K1, P)) = P\n";
+
+    for (int i = 4; i < 16; i += 2) {
+        KeySchedule a = makeSchedule(WEAK_KEYS[i]);
+        KeySchedule b = makeSchedule(WEAK_KEYS[i + 1]);
+
+        Block back =
+            desBlock(b, desBlock(a, P, false), false);
+
+        std::cout
+            << "   " << toHex(WEAK_KEYS[i]) << " / "
+            << toHex(WEAK_KEYS[i + 1])
+            << "  -> " << toHex(back)
+            << (back == P ? "  = P\n" : "  != P\n");
+    }
+
+    std::cout
+        << "\n3. Властивість доповнення: "
+           "E(~K, ~P) = ~E(K, P)\n";
+
+    Block c = desBlock(ks, P, false);
+    Block cc = desBlock(makeSchedule(~K), ~P, false);
+
+    std::cout
+        << "   ~E(K, P)   = " << toHex(~c)
+        << "\n   E(~K, ~P)  = " << toHex(cc)
+        << (cc == ~c ? "  збігається\n" : "  РІЗНІ\n");
+
+    RNG rng(4);
+    int same = 0;
+    const int N = 1000;
+
+    for (int i = 0; i < N; ++i) {
+        Block k = rng(), p = rng();
+
+        Block x = desBlock(makeSchedule(~k), ~p, false);
+        Block y = ~desBlock(makeSchedule(k), p, false);
+
+        same += x == y;
+    }
+
+    std::cout
+        << "   Випадкові (K, P): " << same << " з " << N
+        << " збіглися.\n"
+           "   Наслідок: маючи пари (P, C) і (~P, C'), "
+           "перебір ключів скорочується удвічі: "
+           "2^55 замість 2^56.\n";
+}
+
 void usage() {
     std::cerr
         << "Використання:\n"
@@ -1277,6 +1373,7 @@ void usage() {
            "  run.sh genkey\n"
            "  run.sh avalanche [N] [файл.csv]\n"
            "  run.sh cbcerr\n"
+           "  run.sh keyprops\n"
            "  run.sh ecb файл.bmp вихід_ecb.bmp вихід_cbc.bmp\n"
            "  run.sh test\n"
            "  run.sh              (інтерактивний режим)\n";
@@ -1374,6 +1471,9 @@ int main(int argc, char* argv[]) {
             }
 
             ecbMode(argv[2], argv[3], argv[4]);
+
+        } else if (mode == "keyprops") {
+            keyPropsMode();
 
         } else if (mode == "cbcerr") {
             cbcErrorMode();
