@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <iomanip>
 #include <sstream>
+#include <functional>
 #include <cmath>
 #include <chrono>
 #include <thread>
@@ -1486,6 +1487,29 @@ Bytes forgeMessage(
     return forged;
 }
 
+using MacFn = std::function<Block(const Bytes&)>;
+
+// Захист 1: довжина повідомлення в першому блоці,
+// далі звичайний CBC-MAC.
+Block lengthMac(const KeySchedule& ks, const Bytes& data) {
+    Bytes m(8);
+
+    storeBlock(static_cast<Block>(data.size()), m.data());
+    m.insert(m.end(), data.begin(), data.end());
+
+    return cbcMac(ks, m);
+}
+
+// Захист 2 (EMAC): CBC-MAC на ключі k1, потім ще одне
+// шифрування результату окремим ключем k2.
+Block emac(
+    const KeySchedule& k1,
+    const KeySchedule& k2,
+    const Bytes& data
+) {
+    return desBlock(k2, cbcMac(k1, data), false);
+}
+
 // Повідомлення для друку: байти, що не друкуються, як \xNN.
 std::string showBytes(const Bytes& data) {
     std::string s;
@@ -1499,6 +1523,26 @@ std::string showBytes(const Bytes& data) {
     }
 
     return s;
+}
+
+// Та сама підробка проти заданої схеми MAC.
+void tryForge(
+    const std::string& title,
+    const MacFn& mac,
+    const Bytes& m1,
+    const Bytes& m2
+) {
+    Block t1 = mac(m1);
+    Block t2 = mac(m2);
+    Block t3 = mac(forgeMessage(m1, t1, m2));
+
+    std::cout
+        << '\n' << title
+        << "\n  MAC(m3) = " << toHex(t3)
+        << "\n  MAC(m2) = " << toHex(t2) << '\n'
+        << (t3 == t2
+                ? "  Підробка пройшла (схема вразлива).\n"
+                : "  Не збіглися: підробка не проходить.\n");
 }
 
 // Підробка CBC-MAC. "Секретний" ключ є лише всередині
@@ -1542,6 +1586,36 @@ void forgeMode() {
                   "MAC для нового повідомлення, не знаючи "
                   "ключа.\n"
                 : "Не збіглися.\n");
+
+    // Та сама підробка проти виправлених схем.
+    KeySchedule secret2 = makeSchedule(0x133457799BBCDFF1ULL);
+
+    tryForge(
+        "Захист 1: довжина повідомлення в першому блоці",
+        [&](const Bytes& m) { return lengthMac(secret, m); },
+        m1, m2
+    );
+
+    std::cout
+        << "  Чому це працює: перший блок m3 тепер містить "
+           "довжину m3, а не m2. Ланцюжок CBC з першого "
+           "блоку іде іншим шляхом, тому внутрішній стан "
+           "після pad(m1) не можна \"зшити\" з ланцюжком m2.\n";
+
+    tryForge(
+        "Захист 2: EMAC, MAC = E(K2, CBC-MAC(K1, m))",
+        [&](const Bytes& m) { return emac(secret, secret2, m); },
+        m1, m2
+    );
+
+    std::cout
+        << "  Чому це працює: нападник бачить не внутрішній "
+           "стан ланцюжка, а його шифрування ключем K2. "
+           "Прийом з XOR потребує саме внутрішнього стану "
+           "після m1, а відновити його без K2 неможливо.\n"
+           "\nРежим mac у програмі залишається звичайним "
+           "CBC-MAC (як у завданні), захищені варіанти "
+           "показано лише тут.\n";
 }
 
 void usage() {
