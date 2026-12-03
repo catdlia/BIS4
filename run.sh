@@ -6,6 +6,10 @@
 #   sh run.sh dec KEYHEX вхідний_файл вихідний_файл
 #   sh run.sh mac KEYHEX вхідний_файл
 #   sh run.sh verify KEYHEX вхідний_файл TAGHEX
+#   sh run.sh                       (інтерактивний режим)
+#
+# Допоміжні режими: genkey, test, block, avalanche, cbcerr,
+# ecb, keyprops, brute, forge (див. README.md).
 
 dir=$(cd "$(dirname "$0")" && pwd)
 src="$dir/lab4.cpp"
