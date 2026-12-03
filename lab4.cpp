@@ -8,6 +8,8 @@
 #include <fstream>
 #include <iterator>
 #include <random>
+#include <unistd.h>
+#include <termios.h>
 
 using Bytes = std::vector<unsigned char>;
 
@@ -815,6 +817,139 @@ bool selfTest() {
     return ok;
 }
 
+std::string readLine(const std::string& prompt) {
+    std::cout << prompt << std::flush;
+
+    std::string s;
+
+    if (!std::getline(std::cin, s))
+        throw std::runtime_error("Введення завершено.");
+
+    return s;
+}
+
+// Ввід без показу на екрані (як getpass): на час вводу
+// вимикаємо ECHO у терміналі. Якщо stdin не термінал
+// (наприклад, ввід з файлу), просто читаємо рядок.
+std::string readSecret(const std::string& prompt) {
+    termios oldT{};
+    bool tty = isatty(STDIN_FILENO)
+        && tcgetattr(STDIN_FILENO, &oldT) == 0;
+
+    if (tty) {
+        termios newT = oldT;
+        newT.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+        tcsetattr(STDIN_FILENO, TCSAFLUSH, &newT);
+    }
+
+    std::string s;
+    std::cout << prompt << std::flush;
+    bool got = static_cast<bool>(std::getline(std::cin, s));
+
+    if (tty) {
+        tcsetattr(STDIN_FILENO, TCSAFLUSH, &oldT);
+        std::cout << '\n';
+    }
+
+    if (!got)
+        throw std::runtime_error("Введення завершено.");
+
+    return s;
+}
+
+int readChoice(
+    const std::string& prompt,
+    int minValue,
+    int maxValue
+) {
+    while (true) {
+        std::string s = readLine(prompt);
+
+        try {
+            std::size_t pos = 0;
+            int v = std::stoi(s, &pos);
+
+            if (pos == s.size() && v >= minValue && v <= maxValue)
+                return v;
+        } catch (const std::exception&) {
+        }
+
+        std::cout
+            << "Допустимий діапазон: "
+            << minValue << ".." << maxValue << '\n';
+    }
+}
+
+// Інтерактивний режим: ключ вводиться без показу на екрані.
+void interactive() {
+    while (true) {
+        std::cout
+            << "\n1. Шифрування файлу\n"
+               "2. Розшифрування файлу\n"
+               "3. Обчислення MAC\n"
+               "4. Перевірка MAC\n"
+               "5. Згенерувати ключ\n"
+               "6. Тестові вектори\n"
+               "0. Вихід\n";
+
+        int choice = readChoice("Оберіть дію: ", 0, 6);
+
+        if (choice == 0)
+            break;
+
+        try {
+            if (choice == 5) {
+                std::cout << toHex(randomKey()) << '\n';
+
+            } else if (choice == 6) {
+                selfTest();
+
+            } else if (choice == 1 || choice == 2) {
+                KeySchedule ks = makeSchedule(
+                    parseKey(readSecret("Ключ (16 hex): "))
+                );
+
+                std::string inName = readLine(
+                    choice == 1
+                        ? "Файл для шифрування: "
+                        : "Зашифрований файл: "
+                );
+
+                std::string outName =
+                    readLine("Вихідний файл: ");
+
+                if (choice == 1)
+                    encryptFile(ks, inName, outName);
+                else
+                    decryptFile(ks, inName, outName);
+
+            } else {
+                KeySchedule ks = makeSchedule(
+                    parseKey(readSecret("Ключ (16 hex): "))
+                );
+
+                std::string name = readLine("Файл: ");
+                Block tag = cbcMac(ks, readFile(name));
+
+                if (choice == 3) {
+                    std::cout << "MAC = " << toHex(tag) << '\n';
+                } else {
+                    Block given = blockFromHex(
+                        readLine("MAC (16 hex): ")
+                    );
+
+                    std::cout
+                        << (tag == given ? "OK" : "FAIL")
+                        << '\n';
+                }
+            }
+
+        } catch (const std::exception& e) {
+            std::cout << "Помилка: " << e.what() << '\n';
+        }
+    }
+}
+
 void usage() {
     std::cerr
         << "Використання:\n"
@@ -824,19 +959,23 @@ void usage() {
            "  run.sh mac KEYHEX файл\n"
            "  run.sh verify KEYHEX файл TAGHEX\n"
            "  run.sh genkey\n"
-           "  run.sh test\n";
+           "  run.sh test\n"
+           "  run.sh              (інтерактивний режим)\n";
 }
 
 int main(int argc, char* argv[]) {
     try {
         if (argc < 2) {
-            usage();
-            return 2;
+            interactive();
+            return 0;
         }
 
         std::string mode = argv[1];
 
-        if (mode == "block") {
+        if (mode == "interactive") {
+            interactive();
+
+        } else if (mode == "block") {
             if (argc != 4 && argc != 5) {
                 usage();
                 return 2;
