@@ -5,7 +5,10 @@
 #include <cstdint>
 #include <stdexcept>
 #include <iomanip>
+#include <sstream>
 #include <cmath>
+#include <chrono>
+#include <thread>
 #include <fstream>
 #include <iterator>
 #include <random>
@@ -1266,6 +1269,100 @@ void ecbMode(
         << '\n';
 }
 
+// Секунди -> зрозумілий запис.
+std::string humanTime(double sec) {
+    const double day = 86400.0;
+    const double year = 365.25 * day;
+
+    std::ostringstream o;
+    o << std::fixed << std::setprecision(1);
+
+    if (sec < 120)
+        o << sec << " с";
+    else if (sec < 7200)
+        o << sec / 60 << " хв";
+    else if (sec < 2 * day)
+        o << sec / 3600 << " год";
+    else if (sec < 2 * year)
+        o << sec / day << " діб";
+    else if (sec < 1e6 * year)
+        o << sec / year << " років";
+    else
+        o << std::scientific << std::setprecision(2)
+          << sec / year << " років";
+
+    return o.str();
+}
+
+// Оцінка повного перебору 2^56 ключів. Швидкість на цьому
+// комп'ютері вимірюємо на власній реалізації: розклад
+// ключа + шифрування одного блоку на кожен ключ.
+void bruteForceMode() {
+    const double space = std::ldexp(1.0, 56);
+    const std::uint64_t N = 300000;
+
+    Block sink = 0;
+
+    auto start = std::chrono::steady_clock::now();
+
+    for (std::uint64_t i = 0; i < N; ++i) {
+        KeySchedule ks = makeSchedule(i * 0x9E3779B97F4A7C15ULL);
+
+        sink ^= desBlock(ks, 0x0123456789ABCDEFULL, false);
+    }
+
+    std::chrono::duration<double> el =
+        std::chrono::steady_clock::now() - start;
+
+    double rate = static_cast<double>(N) / el.count();
+    unsigned threads = std::thread::hardware_concurrency();
+
+    if (threads == 0)
+        threads = 1;
+
+    std::cout
+        << "4. Повний перебір 2^56 ключів\n"
+        << std::scientific << std::setprecision(2)
+        << "   Цей комп'ютер, один потік: " << rate
+        << " ключів/с (перевірено " << N
+        << " ключів, контрольне значення "
+        << toHex(sink) << ")\n"
+        << "   2^56 = " << space << " ключів\n\n";
+
+    struct Row {
+        std::string name;
+        double rate;
+    };
+
+    // Для апаратури беремо опубліковані швидкості:
+    // EFF DES Cracker (1998), у середньому 88.8e9 ключів/с
+    // за 56 год пошуку; COPACOBANA (120 FPGA), повний
+    // перебір 12.8 діб.
+    Row rows[] = {
+        {"цей комп'ютер, 1 потік", rate},
+        {"цей комп'ютер, " + std::to_string(threads)
+             + " потоків (якщо масштабується ідеально)",
+         rate * threads},
+        {"EFF DES Cracker, 1998 (~250 тис. USD)", 88.8e9},
+        {"COPACOBANA, 120 FPGA (~10 тис. USD)",
+         space / (12.8 * 86400.0)},
+    };
+
+    for (const Row& r : rows) {
+        std::cout
+            << "   " << r.name << '\n'
+            << std::scientific << std::setprecision(2)
+            << "     " << r.rate << " ключів/с: повний перебір "
+            << humanTime(space / r.rate) << ", у середньому "
+            << humanTime(space / r.rate / 2) << '\n';
+    }
+
+    std::cout
+        << "\n   Із властивістю доповнення (п. 3) обсяг "
+           "перебору удвічі менший: 2^55, тобто час скорочується "
+           "вдвічі.\n";
+}
+
 // Властивості ключа DES (на ядрі, без перевірок з parseKey).
 void keyPropsMode() {
     const Block P = 0x0123456789ABCDEFULL;
@@ -1374,6 +1471,7 @@ void usage() {
            "  run.sh avalanche [N] [файл.csv]\n"
            "  run.sh cbcerr\n"
            "  run.sh keyprops\n"
+           "  run.sh brute\n"
            "  run.sh ecb файл.bmp вихід_ecb.bmp вихід_cbc.bmp\n"
            "  run.sh test\n"
            "  run.sh              (інтерактивний режим)\n";
@@ -1471,6 +1569,9 @@ int main(int argc, char* argv[]) {
             }
 
             ecbMode(argv[2], argv[3], argv[4]);
+
+        } else if (mode == "brute") {
+            bruteForceMode();
 
         } else if (mode == "keyprops") {
             keyPropsMode();
