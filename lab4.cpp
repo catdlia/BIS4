@@ -1366,7 +1366,7 @@ void bruteForceMode() {
 
 // Властивості ключа DES (на ядрі, без перевірок з parseKey).
 void keyPropsMode() {
-    const Block P = 0x0123456789ABCDEFULL;
+    const Block plain = 0x0123456789ABCDEFULL;
     const Block K = 0x133457799BBCDFF1ULL;
 
     KeySchedule ks = makeSchedule(K);
@@ -1378,10 +1378,10 @@ void keyPropsMode() {
 
     std::cout
         << "   K  = " << toHex(K)
-        << "  E(K, P)  = " << toHex(desBlock(ks, P, false))
+        << "  E(K, P)  = " << toHex(desBlock(ks, plain, false))
         << "\n   K' = " << toHex(k2)
         << "  E(K', P) = "
-        << toHex(desBlock(makeSchedule(k2), P, false))
+        << toHex(desBlock(makeSchedule(k2), plain, false))
         << "\n   Біти парності не беруть участі в розкладі "
            "ключа (PC1 їх відкидає), результат однаковий. "
            "Програма в режимах enc/dec/mac/verify такий "
@@ -1391,23 +1391,23 @@ void keyPropsMode() {
 
     for (int i = 0; i < 4; ++i) {
         KeySchedule w = makeSchedule(WEAK_KEYS[i]);
-        Block c = desBlock(w, P, false);
+        Block c = desBlock(w, plain, false);
         Block c2 = desBlock(w, c, false);
 
         std::cout
             << "   K = " << toHex(WEAK_KEYS[i])
             << "  E(P) = " << toHex(c)
             << "  E(E(P)) = " << toHex(c2)
-            << (c2 == P ? "  = P\n" : "  != P\n");
+            << (c2 == plain ? "  = P\n" : "  != P\n");
     }
 
     Block twice =
-        desBlock(ks, desBlock(ks, P, false), false);
+        desBlock(ks, desBlock(ks, plain, false), false);
 
     std::cout
         << "   Звичайний ключ " << toHex(K)
         << ": E(E(P)) = " << toHex(twice)
-        << (twice == P ? "  = P\n" : "  != P\n");
+        << (twice == plain ? "  = P\n" : "  != P\n");
 
     std::cout
         << "\n   Напівслабкі ключі (пари): "
@@ -1418,21 +1418,21 @@ void keyPropsMode() {
         KeySchedule b = makeSchedule(WEAK_KEYS[i + 1]);
 
         Block back =
-            desBlock(b, desBlock(a, P, false), false);
+            desBlock(b, desBlock(a, plain, false), false);
 
         std::cout
             << "   " << toHex(WEAK_KEYS[i]) << " / "
             << toHex(WEAK_KEYS[i + 1])
             << "  -> " << toHex(back)
-            << (back == P ? "  = P\n" : "  != P\n");
+            << (back == plain ? "  = P\n" : "  != P\n");
     }
 
     std::cout
         << "\n3. Властивість доповнення: "
            "E(~K, ~P) = ~E(K, P)\n";
 
-    Block c = desBlock(ks, P, false);
-    Block cc = desBlock(makeSchedule(~K), ~P, false);
+    Block c = desBlock(ks, plain, false);
+    Block cc = desBlock(makeSchedule(~K), ~plain, false);
 
     std::cout
         << "   ~E(K, P)   = " << toHex(~c)
