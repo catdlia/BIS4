@@ -1459,6 +1459,91 @@ void keyPropsMode() {
            "2^55 замість 2^56.\n";
 }
 
+// Підроблене повідомлення за двома парами (m1, t1), (m2, t2):
+// pad(m1) || (перший блок m2 xor t1) || решта m2.
+// Нападник ключа не знає, йому потрібні лише m1, t1 і m2.
+// Для m2 потрібно щонайменше 8 байтів: інакше перший блок
+// m2 містив би байти доповнення.
+Bytes forgeMessage(
+    const Bytes& m1,
+    Block t1,
+    const Bytes& m2
+) {
+    if (m2.size() < 8)
+        throw std::invalid_argument(
+            "Для підробки m2 має бути не коротше 8 байтів."
+        );
+
+    Bytes forged = padPkcs7(m1);
+
+    Block first = loadBlock(m2.data()) ^ t1;
+
+    forged.resize(forged.size() + 8);
+    storeBlock(first, &forged[forged.size() - 8]);
+
+    forged.insert(forged.end(), m2.begin() + 8, m2.end());
+
+    return forged;
+}
+
+// Повідомлення для друку: байти, що не друкуються, як \xNN.
+std::string showBytes(const Bytes& data) {
+    std::string s;
+
+    for (unsigned char ch : data) {
+        if (ch >= 32 && ch < 127) {
+            s += static_cast<char>(ch);
+        } else {
+            s += "\\x" + toHex(ch, 2);
+        }
+    }
+
+    return s;
+}
+
+// Підробка CBC-MAC. "Секретний" ключ є лише всередині
+// функції mac; нападник працює тільки з парами
+// (повідомлення, MAC).
+void forgeMode() {
+    KeySchedule secret = makeSchedule(0x0123456789ABCDEFULL);
+
+    auto mac = [&](const Bytes& m) {
+        return cbcMac(secret, m);
+    };
+
+    Bytes m1 = toBytes("Pay 10 UAH to Olena");
+    Bytes m2 = toBytes("Report: all systems are secure");
+
+    Block t1 = mac(m1);
+    Block t2 = mac(m2);
+
+    std::cout
+        << "Відомі нападнику пари (ключ невідомий):\n"
+        << "  m1 = \"" << showBytes(m1) << "\"\n"
+        << "  MAC(m1) = " << toHex(t1) << '\n'
+        << "  m2 = \"" << showBytes(m2) << "\"\n"
+        << "  MAC(m2) = " << toHex(t2) << '\n';
+
+    Bytes forged = forgeMessage(m1, t1, m2);
+
+    std::cout
+        << "\nПідроблене повідомлення m3 = pad(m1) || "
+           "(m2[0..8) xor MAC(m1)) || m2[8..):\n"
+        << "  m3 = \"" << showBytes(forged) << "\"\n"
+        << "  довжина " << forged.size() << " байт\n";
+
+    Block t3 = mac(forged);
+
+    std::cout
+        << "\nMAC(m3) = " << toHex(t3)
+        << "\nMAC(m2) = " << toHex(t2) << '\n'
+        << (t3 == t2
+                ? "Збігаються: нападник отримав правильний "
+                  "MAC для нового повідомлення, не знаючи "
+                  "ключа.\n"
+                : "Не збіглися.\n");
+}
+
 void usage() {
     std::cerr
         << "Використання:\n"
@@ -1471,6 +1556,7 @@ void usage() {
            "  run.sh avalanche [N] [файл.csv]\n"
            "  run.sh cbcerr\n"
            "  run.sh keyprops\n"
+           "  run.sh forge\n"
            "  run.sh brute\n"
            "  run.sh ecb файл.bmp вихід_ecb.bmp вихід_cbc.bmp\n"
            "  run.sh test\n"
@@ -1569,6 +1655,9 @@ int main(int argc, char* argv[]) {
             }
 
             ecbMode(argv[2], argv[3], argv[4]);
+
+        } else if (mode == "forge") {
+            forgeMode();
 
         } else if (mode == "brute") {
             bruteForceMode();
