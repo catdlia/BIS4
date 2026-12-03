@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <iomanip>
+#include <cmath>
 #include <fstream>
 #include <iterator>
 #include <random>
@@ -950,6 +951,141 @@ void interactive() {
     }
 }
 
+// Навчальний PRNG для аналізу (не для ключів): seed
+// фіксований, щоб результати можна було відтворити.
+using RNG = std::mt19937_64;
+
+int popcount64(Block x) {
+    int n = 0;
+
+    for (; x != 0; x &= x - 1)
+        ++n;
+
+    return n;
+}
+
+using Histogram = std::array<std::uint64_t, 65>;
+
+// Середнє і стандартне відхилення за гістограмою.
+void printStats(const Histogram& h) {
+    double total = 0, sum = 0, sum2 = 0;
+    int lo = 64, hi = 0;
+
+    for (int d = 0; d <= 64; ++d) {
+        total += static_cast<double>(h[d]);
+        sum += static_cast<double>(h[d]) * d;
+        sum2 += static_cast<double>(h[d]) * d * d;
+
+        if (h[d] != 0) {
+            lo = std::min(lo, d);
+            hi = std::max(hi, d);
+        }
+    }
+
+    double mean = sum / total;
+    double var = sum2 / total - mean * mean;
+
+    std::cout
+        << std::fixed << std::setprecision(3)
+        << "зразків: " << static_cast<std::uint64_t>(total)
+        << ", середнє: " << mean
+        << ", σ: " << std::sqrt(var)
+        << ", мін: " << lo << ", макс: " << hi << '\n';
+}
+
+// Текстова гістограма: скільки зразків змінили d бітів.
+void printHistogram(const Histogram& h) {
+    std::uint64_t top = 0;
+
+    for (std::uint64_t v : h)
+        top = std::max(top, v);
+
+    for (int d = 0; d <= 64; ++d) {
+        if (h[d] == 0)
+            continue;
+
+        int len = static_cast<int>(h[d] * 50 / top);
+
+        std::cout
+            << std::setw(2) << d << " | "
+            << std::string(static_cast<std::size_t>(len), '#')
+            << ' ' << h[d] << '\n';
+    }
+}
+
+// Лавинний ефект: змінюємо по одному біту відкритого
+// тексту, потім ключа, і рахуємо змінені біти шифротексту.
+void avalancheMode(int trials, const std::string& csvName) {
+    RNG rng(20261203);
+
+    Histogram hp{}, hk{};
+    std::uint64_t parityChanged = 0;
+
+    for (int t = 0; t < trials; ++t) {
+        Block key = rng();
+        Block pt = rng();
+
+        KeySchedule ks = makeSchedule(key);
+        Block c0 = desBlock(ks, pt, false);
+
+        for (int b = 0; b < 64; ++b) {
+            Block c1 = desBlock(ks, pt ^ (1ULL << b), false);
+
+            ++hp[popcount64(c0 ^ c1)];
+        }
+
+        // Біти ключа: номер біта (з 0) із залишком 0 по
+        // модулю 8 - це біти парності, їх пропускаємо
+        // в основній вибірці.
+        for (int b = 0; b < 64; ++b) {
+            KeySchedule k1 = makeSchedule(key ^ (1ULL << b));
+            int d = popcount64(c0 ^ desBlock(k1, pt, false));
+
+            if (b % 8 == 0)
+                parityChanged += static_cast<std::uint64_t>(d);
+            else
+                ++hk[d];
+        }
+    }
+
+    std::cout
+        << "Лавинний ефект DES: " << trials
+        << " випадкових пар (ключ, відкритий текст)\n"
+           "Для біномного розподілу 64 біти з p = 1/2 "
+           "очікуємо середнє 32 і σ = 4.\n\n"
+           "Зміна одного біту відкритого тексту\n";
+
+    printStats(hp);
+    printHistogram(hp);
+
+    std::cout << "\nЗміна одного біту ключа (56 бітів)\n";
+
+    printStats(hk);
+    printHistogram(hk);
+
+    std::cout
+        << "\nЗміна біта парності ключа: змінилося бітів "
+           "шифротексту всього "
+        << parityChanged << " (біти парності не "
+           "використовуються).\n";
+
+    if (!csvName.empty()) {
+        std::ofstream csv(csvName);
+
+        if (!csv)
+            throw std::runtime_error(
+                "Не вдалося створити файл " + csvName
+            );
+
+        csv << "changed_bits,plaintext,key\n";
+
+        for (int d = 0; d <= 64; ++d)
+            csv << d << ',' << hp[d] << ',' << hk[d] << '\n';
+
+        std::cout << "Гістограму записано у " << csvName << '\n';
+    }
+}
+
 void usage() {
     std::cerr
         << "Використання:\n"
@@ -959,6 +1095,7 @@ void usage() {
            "  run.sh mac KEYHEX файл\n"
            "  run.sh verify KEYHEX файл TAGHEX\n"
            "  run.sh genkey\n"
+           "  run.sh avalanche [N] [файл.csv]\n"
            "  run.sh test\n"
            "  run.sh              (інтерактивний режим)\n";
 }
@@ -1036,6 +1173,17 @@ int main(int argc, char* argv[]) {
 
         } else if (mode == "genkey") {
             std::cout << toHex(randomKey()) << '\n';
+
+        } else if (mode == "avalanche") {
+            int trials = argc > 2 ? std::stoi(argv[2]) : 1000;
+            std::string csv = argc > 3 ? argv[3] : "";
+
+            if (trials < 1 || argc > 4) {
+                usage();
+                return 2;
+            }
+
+            avalancheMode(trials, csv);
 
         } else if (mode == "test") {
             return selfTest() ? 0 : 1;
